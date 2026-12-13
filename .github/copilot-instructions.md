@@ -213,6 +213,8 @@ All scripts live in the devenv workspace at `<devenv>/.vscode/tasks/`. Each corr
 | `bootstrap-customer.sh` | Bootstrap Customer | Provision a new customer (Gitea org + repo + AppProject) |
 | `reset-talos-nodes.sh` | Reset Talos Node System Volumes | Interactive node reset (STATE + EPHEMERAL) |
 | `prepare-node-for-downtime.sh` | Prepare Node for Downtime | Cordon + drain a node safely (KubeVirt, CNPG, Longhorn aware) |
+| `restore-longhorn-volume.sh` | Restore Files from Longhorn Volume | Mount a restored (encrypted) Longhorn volume at /source and a PVC at /dest in a helper pod for manual copying (RWO only) |
+| `mount-pvc-volumes.sh` | Mount Workload Volumes | Mount existing PVCs (LUKS handled via their PV secret) at /mnt/<pvc> in a helper pod while the workload is scaled down (RWO only) |
 | `set-active-talos-kube-context.sh` | Set Active Talos/Kube Context | Point `TALOSCONFIG`/`KUBECONFIG` at the chosen env |
 | `generate-image-urls.sh` | Generate Talos Image URLs | Print Talos Image Factory URLs for the chosen env |
 | `import-environment.sh` | Import environment | Clone a private env repo into the devenv workspace |
@@ -223,6 +225,7 @@ All scripts live in the devenv workspace at `<devenv>/.vscode/tasks/`. Each corr
 | `lib/disk-detection.sh` | — | Longhorn disk auto-discovery |
 | `lib/image-factory.sh` | — | Talos Image Factory API: schematics, asset downloads, iPXE build |
 | `lib/talos.sh` | — | Talos node config/apply/wait helpers |
+| `lib/pvc-helper-pod.sh` | — | Prompts, wait-for-PVC-detach (scale-down hints), root helper pod with PVC mounts + shell |
 
 ## Helm Charts & Repos
 
