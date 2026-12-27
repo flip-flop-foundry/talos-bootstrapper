@@ -40,6 +40,16 @@ kubectl -n <gitea-namespace> get secret gitea-admin-secret -o jsonpath='{.data.p
 kubectl -n <gitea-namespace> exec -it <gitea-sql-primary-pod> -- psql -U <GITEA_PSQL_USERNAME> gitea
 ```
 
+### Database WAL growth and broken replicas
+
+The CNPG cluster uses HA replication slots, so the primary keeps WAL until each replica has received it. `max_slot_wal_keep_size` caps this at 4GB. If a replica is down long enough to exceed the cap, its slot is invalidated and the replica stops replicating (`requested WAL segment ... has already been removed`). The primary keeps running instead of filling its disk. Re-clone the replica:
+
+```bash
+kubectl cnpg destroy gitea-sql <instance-number> -n <gitea-namespace>
+```
+
+`archive_timeout` is raised from the CNPG default of 5min to 1h because no WAL archive is configured. Otherwise Postgres writes a new 16MB WAL segment every 5 minutes even when the database is idle.
+
 ### Rotating the admin password
 
 Update the `Secret` and let Reloader restart the Gitea pod:

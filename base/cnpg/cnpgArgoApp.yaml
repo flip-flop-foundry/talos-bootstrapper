@@ -40,3 +40,9 @@ spec:
     - repoURL: ${GITEA_CLUSTER_SERVICES_REPO_URL}
       targetRevision: ${GITEA_CLUSTER_SERVICES_REPO_BRANCH}
       ref: values
+    - repoURL: ${GITEA_CLUSTER_SERVICES_REPO_URL}
+      targetRevision: ${GITEA_CLUSTER_SERVICES_REPO_BRANCH}
+      path: _rendered/cnpg
+      directory:
+        recurse: false
+        include: "{cnpgBackupCleanup.yaml}"

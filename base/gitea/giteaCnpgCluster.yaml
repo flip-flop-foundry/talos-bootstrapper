@@ -165,9 +165,20 @@ spec: # https://cloudnative-pg.io/documentation/current/cloudnative-pg.v1/#postg
       # Note: scram-sha-256 with mTLS not supported by Gitea 10.1.3, using md5 with mTLS instead
       # Future: Enable when upgrading to Gitea >= 10.2.0:
       # - hostssl app ${GITEA_PSQL_USERNAME} all scram-sha-256 clientcert=verify-full
-    
-    #Temp diagnostic logging settings
-    # parameters:
+
+    # Both are reloadable (no restart). Keep max_slot_wal_keep_size well below
+    # GITEA_PSQL_SIZE, or a dead replica's HA slot fills the primary's disk.
+    parameters:
+      # Cap WAL retained by replication slots (default -1 = unlimited). If a
+      # replica falls further behind, its slot is invalidated and the replica
+      # must be re-cloned (kubectl cnpg destroy gitea-sql <n>); the primary stays up.
+      max_slot_wal_keep_size: "4GB"
+      # CNPG default is 5min, which forces a new 16MB segment every 5 minutes
+      # (~4.6GB WAL/day) even when idle. Only matters for WAL archiving, which is
+      # not configured here (backups are volume snapshots).
+      archive_timeout: "1h"
+
+    #Temp diagnostic logging settings (add to parameters above)
     #   log_connections: "on"           # Log all connection attempts
     #   log_disconnections: "on"        # Log disconnections
     #   log_statement: "all"            # Log all statements (careful - verbose!)

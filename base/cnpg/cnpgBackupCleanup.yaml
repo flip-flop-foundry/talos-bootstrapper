@@ -1,0 +1,194 @@
+# Removes CNPG volumeSnapshot Backups (cluster-wide) whose Longhorn snapshot or
+# volume no longer exists, so `kubectl get backup` only lists restorable backups.
+# Retention itself is Longhorn's job (the delete-excessive-snapshots-daily
+# recurring job); this CronJob never deletes a backup that is still restorable.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cnpg-backup-cleanup
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cnpg-backup-cleanup
+rules:
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["backups"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshots"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshotcontents"]
+    verbs: ["get", "list"]
+  - apiGroups: ["longhorn.io"]
+    resources: ["volumes", "snapshots"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cnpg-backup-cleanup
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cnpg-backup-cleanup
+subjects:
+  - kind: ServiceAccount
+    name: cnpg-backup-cleanup
+    namespace: cnpg-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cnpg-backup-cleanup
+data:
+  cleanup.sh: |
+    #!/usr/bin/env bash
+    # Env: CLEANUP_DRY_RUN=true (list only), CLEANUP_FAILED_GRACE_HOURS (default 24),
+    #      CLEANUP_MIN_AGE_MINUTES (default 60), CLEANUP_LONGHORN_NAMESPACE.
+    set -euo pipefail
+
+    dry_run="${CLEANUP_DRY_RUN:-false}"
+    failed_grace_hours="${CLEANUP_FAILED_GRACE_HOURS:-24}"
+    min_age_minutes="${CLEANUP_MIN_AGE_MINUTES:-60}"
+    lh_ns="${CLEANUP_LONGHORN_NAMESPACE:-longhorn-system}"
+
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+
+    # Longhorn is read last: a backup completing mid-run then still finds its snapshot.
+    kubectl get backups.postgresql.cnpg.io -A -o json > "$work/backups.json"
+    kubectl get volumesnapshots -A -o json > "$work/volumesnapshots.json"
+    kubectl get volumesnapshotcontents -o json > "$work/contents.json"
+    kubectl get volumes.longhorn.io -n "$lh_ns" -o json > "$work/volumes.json"
+    kubectl get snapshots.longhorn.io -n "$lh_ns" -o json > "$work/snapshots.json"
+
+    # An empty inventory means an API/RBAC problem, not that every snapshot is gone.
+    if [[ "$(jq '.items | length' "$work/volumes.json")" -eq 0 ]]; then
+      echo "No Longhorn volumes visible in $lh_ns; refusing to continue" >&2
+      exit 1
+    fi
+
+    # Emits "<action> <namespace> <backup> <reason>" with action delete|warn.
+    # A completed backup is only deleted when a VolumeSnapshot of it positively
+    # points at a Longhorn volume/snapshot that is gone; anything unexpected is a warn.
+    jq -r -n \
+      --slurpfile backups "$work/backups.json" \
+      --slurpfile vss "$work/volumesnapshots.json" \
+      --slurpfile contents "$work/contents.json" \
+      --slurpfile volumes "$work/volumes.json" \
+      --slurpfile snapshots "$work/snapshots.json" \
+      --argjson failedGrace "$((failed_grace_hours * 3600))" \
+      --argjson minAge "$((min_age_minutes * 60))" '
+      def vs_state($content; $vol; $snap):
+        ($content[.status.boundVolumeSnapshotContentName // ""]) as $c
+        | if $c == null then "unknown"
+          elif $c.spec.driver != "driver.longhorn.io" then "foreign"
+          else ($c.status.snapshotHandle // "") as $h
+            | if ($h | startswith("snap://")) | not then "foreign"
+              else ($h | ltrimstr("snap://") | split("/")) as $p
+                | if $vol[$p[0]] == null then "volume-gone"
+                  elif $snap["\($p[0])/\($p[1])"] == null then "snapshot-gone"
+                  else "ok" end
+              end
+          end;
+
+      ($volumes[0].items | map({key: .metadata.name, value: true}) | from_entries) as $vol
+      | ($snapshots[0].items
+          | map(select((.status.markRemoved // false) | not))
+          | map({key: "\(.spec.volume)/\(.metadata.name)", value: true}) | from_entries) as $snap
+      | ($contents[0].items | map({key: .metadata.name, value: .}) | from_entries) as $content
+      | ($vss[0].items
+          | map(select(.metadata.labels["cnpg.io/backupName"] != null))
+          | group_by("\(.metadata.namespace)/\(.metadata.labels["cnpg.io/backupName"])")
+          | map({key: "\(.[0].metadata.namespace)/\(.[0].metadata.labels["cnpg.io/backupName"])", value: .})
+          | from_entries) as $vsByBackup
+      | $backups[0].items[]
+      | select(.spec.method == "volumeSnapshot")
+      | select((now - (.metadata.creationTimestamp | fromdateiso8601)) > $minAge)
+      | "\(.metadata.namespace) \(.metadata.name)" as $id
+      | (.status.phase // "") as $phase
+      | if $phase == "completed" then
+          ([$vsByBackup["\(.metadata.namespace)/\(.metadata.name)"][]? | vs_state($content; $vol; $snap)]) as $states
+          | if ($states | length) == 0 then "warn \($id) no-volumesnapshot-found"
+            elif ($states | any(. == "foreign")) then empty
+            elif ($states | any(. == "unknown")) then "warn \($id) volumesnapshotcontent-not-found"
+            elif ($states | any(. == "volume-gone")) then "delete \($id) longhorn-volume-gone"
+            elif ($states | any(. == "snapshot-gone")) then "delete \($id) longhorn-snapshot-gone"
+            else empty end
+        elif $phase == "failed" then
+          if (now - (.metadata.creationTimestamp | fromdateiso8601)) > $failedGrace
+          then "delete \($id) failed" else empty end
+        else empty end
+    ' > "$work/actions.txt"
+
+    total=$(jq '[.items[] | select(.spec.method == "volumeSnapshot")] | length' "$work/backups.json")
+    deletes=$(grep -c '^delete ' "$work/actions.txt" || true)
+    echo "volumeSnapshot backups: $total, to delete: $deletes, dry-run: $dry_run"
+
+    while read -r action ns name reason; do
+      [[ -n "${action:-}" ]] || continue
+      if [[ "$action" == "warn" ]]; then
+        echo "WARN skip $ns/$name ($reason)"
+        continue
+      fi
+      echo "delete $ns/$name ($reason)"
+      [[ "$dry_run" == "true" ]] && continue
+      kubectl delete backups.postgresql.cnpg.io -n "$ns" "$name" --ignore-not-found --wait=false
+      # Also covers snapshotOwnerReference none/cluster, where the VolumeSnapshot outlives the Backup.
+      kubectl delete volumesnapshots -n "$ns" -l "cnpg.io/backupName=$name" --ignore-not-found --wait=false
+    done < "$work/actions.txt"
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cnpg-backup-cleanup
+spec:
+  schedule: "30 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          serviceAccountName: cnpg-backup-cleanup
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            fsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: cleanup
+              image: alpine/k8s:${KUBERNETES_VERSION}
+              imagePullPolicy: IfNotPresent
+              command: ["bash", "/scripts/cleanup.sh"]
+              env:
+                - name: HOME
+                  value: /tmp
+                - name: CLEANUP_DRY_RUN
+                  value: "false"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                runAsNonRoot: true
+                runAsUser: 65534
+                capabilities:
+                  drop:
+                    - ALL
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: scripts
+              configMap:
+                name: cnpg-backup-cleanup
+            - name: tmp
+              emptyDir: {}

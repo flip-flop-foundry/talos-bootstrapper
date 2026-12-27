@@ -4,7 +4,7 @@
 
 [CloudNativePG](https://cloudnative-pg.io/) is a Kubernetes operator that manages the full lifecycle of PostgreSQL database clusters. It handles provisioning, high availability, streaming replication, automated failover, backup, and restore — all expressed as Kubernetes custom resources (`Cluster`, `ScheduledBackup`, etc.).
 
-This directory contains the ArgoCD `Application` that deploys the **CNPG operator itself** (the controller). Individual database clusters (e.g. the Gitea database) are defined in their own component directories.
+This directory contains the ArgoCD `Application` that deploys the **CNPG operator itself** (the controller), plus a cluster-wide backup cleanup CronJob (see [Backup retention and cleanup](#backup-retention-and-cleanup)). Individual database clusters (e.g. the Gitea database) are defined in their own component directories.
 
 ## Why it was added
 
@@ -60,6 +60,25 @@ EOF
 ```bash
 kubectl -n <namespace> get backup
 kubectl -n <namespace> get scheduledbackup
+```
+
+### Backup retention and cleanup
+
+`volumeSnapshot` backups use the `longhorn-snapshot` class (`type: snap`). The snapshot is stored inside the instance's Longhorn volume, so a Backup can only be restored while that Longhorn snapshot and volume exist. CNPG has no retention for volume-snapshot backups. **Longhorn decides what is kept**: the `delete-excessive-snapshots-daily` recurring job, attached through the storage class, keeps the newest snapshots on each volume. This count includes Longhorn's own snapshots. Re-creating an instance (`kubectl cnpg destroy`) deletes its volume, and with it all backups taken on that instance.
+
+The `cnpg-backup-cleanup` CronJob (`cnpgBackupCleanup.yaml`, `cnpg-system`, hourly) makes the Backup list match what is restorable, across all namespaces. It deletes a Backup and its VolumeSnapshots when:
+
+- the Longhorn snapshot or volume behind a completed backup no longer exists, or
+- the backup failed more than 24 hours ago.
+
+It never deletes a backup whose snapshot still exists. Backups with non-Longhorn or ambiguous snapshots are logged as `WARN` and left alone, as are backups younger than 1 hour.
+
+```bash
+# Run now
+kubectl -n cnpg-system create job --from=cronjob/cnpg-backup-cleanup cnpg-backup-cleanup-manual
+# Dry run from a workstation (lists what would be deleted)
+yq 'select(.kind=="ConfigMap").data["cleanup.sh"]' <env>/_rendered/cnpg/cnpgBackupCleanup.yaml > /tmp/cnpg-cleanup.sh
+CLEANUP_DRY_RUN=true bash /tmp/cnpg-cleanup.sh
 ```
 
 ### Performing a failover
