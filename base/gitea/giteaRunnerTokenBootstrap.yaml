@@ -78,6 +78,10 @@ metadata:
   name: gitea-runner-token-creator
   namespace: ${GITEA_NAMESPACE}
   annotations:
+    # A hook, not a tracked resource: a Job's pod template is immutable, so a tracked Job
+    # breaks the app's diff whenever its image changes (e.g. a KUBERNETES_VERSION bump).
+    # PostSync also guarantees Gitea is deployed and healthy before the token is requested.
+    argocd.argoproj.io/hook: PostSync
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
 spec:
   
