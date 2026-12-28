@@ -164,7 +164,9 @@ None — the generated Talos machine configs in `overlays/<cluster>/talos/` are 
 
 ### Upgrading Talos
 
-Update `TALOS_INSTALL_VERSION` in the overlay `.env` file, then:
+Run the **Talos Upgrade Planner** VS Code task (`talos-upgrade.sh`). It follows the recommended path (latest patch of each minor in turn), upgrades one node at a time with etcd, Longhorn and CNPG health gates, and offers an encrypted etcd snapshot first (see below). Use a `talosctl` matching the cluster's Talos version; both planners warn when it differs. Update `TALOS_INSTALL_VERSION` in the overlay `.env` file afterwards.
+
+Manual equivalent:
 
 ```bash
 talosctl upgrade --nodes <node-ip> --image factory.talos.dev/installer/<schematic-id>:<version>
@@ -172,8 +174,29 @@ talosctl upgrade --nodes <node-ip> --image factory.talos.dev/installer/<schemati
 
 ### Upgrading Kubernetes
 
-Update `KUBERNETES_VERSION` in the overlay `.env` file, then:
+Run the **Kubernetes Upgrade Planner** VS Code task (`k8s-upgrade.sh`). Read-only mode (the default) inspects every node and prints the one-hop plan. Live mode checks etcd, node, Longhorn and CNPG health, offers an encrypted etcd snapshot, then runs `talosctl upgrade-k8s --dry-run`. You must confirm the dry-run plan, including any resources marked for pruning, before it runs `talosctl upgrade-k8s --to <version>`. Nodes are not drained, but workloads may restart when their kubelet is upgraded. It validates every kubelet and control-plane pod afterwards, then offers to update `KUBERNETES_VERSION` in the overlay `.env` file.
+
+Keep `KUBERNETES_VERSION` in step with the cluster. `talosPatchConfig.yaml` pins the kubelet image to it, so a stale value downgrades the kubelet on the next "Apply Talos configs". The bootstrap jobs also run `alpine/k8s:${KUBERNETES_VERSION}`, so only bump it once that tag is published.
+
+Manual equivalent:
 
 ```bash
-talosctl upgrade-k8s --to <version>
+talosctl upgrade-k8s --nodes <control-plane-node> --to <version>
+```
+
+### etcd snapshots before upgrades
+
+Both upgrade planners (Talos and Kubernetes) offer an etcd snapshot in live mode before anything changes, following the [Talos disaster-recovery guide](https://docs.siderolabs.com/talos/v1.14/build-and-extend-talos/cluster-operations-and-maintenance/disaster-recovery). Enter accepts; skipping needs an explicit confirmation. Nothing needs configuring.
+
+- `talosctl etcd snapshot` writes into a private temp directory. The snapshot is encrypted with OpenSSL AES-256 (`-aes-256-cbc -pbkdf2 -iter 100000 -md sha256`) using a fresh random 256-bit key. The encrypted file is decrypted once to verify it, then the plaintext is shredded.
+- The result is `${TMPDIR:-/tmp}/<cluster>-etcd-<timestamp>-<label>.snapshot.enc` plus a `.json` sidecar (etcd hash/revision and checksums, no key).
+- The key is printed once and stored nowhere; the task repeats it until you confirm you have saved it (e.g. in Bitwarden next to the file name).
+- Copy both files off the machine: the temp directory is cleared on reboot or devcontainer rebuild.
+
+A snapshot reveals the whole cluster state. Kubernetes Secrets are encrypted at rest with the cluster's secretbox key, but that key is in `talos-secrets.yaml` and the machine configs, so keep the snapshot, its key and `talos-secrets.yaml` in separate places. Restoring rewinds every Kubernetes object to the snapshot time and does not include volume data (Longhorn backups cover that):
+
+```bash
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -md sha256 \
+  -in <cluster>-etcd-<timestamp>-<label>.snapshot.enc -out db.snapshot   # prompts for the key
+talosctl -n <control-plane-node> bootstrap --recover-from=./db.snapshot   # after preparing the nodes per the guide
 ```
