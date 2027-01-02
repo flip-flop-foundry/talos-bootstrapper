@@ -1,26 +1,37 @@
 # https://spegel.dev/docs/getting-started/#talos
 #
 # Talos-specific notes (https://spegel.dev/docs/getting-started/#talos):
-# - containerdRegistryConfigPath is set to /etc/cri/conf.d/hosts — the path where
-#   Spegel writes per-registry mirror configuration on Talos nodes.
+# - containerdRegistryConfigPath is /etc/cri/conf.d/hosts, containerd's registry config
+#   path on Talos. Talos writes the mirror config there, not Spegel (containerdMirrorAdd: false).
 # - A single machine.files patch in talosPatchConfig.yaml is required:
 #   /etc/cri/conf.d/20-customization.part — sets discard_unpacked_layers = false
 #   (Talos enables layer discarding by default, which breaks Spegel).
-# - Spegel itself manages writing mirror configs into containerdRegistryConfigPath;
-#   no additional machine.files entry is needed for the registry config path.
+# - The mirror itself is a per-node Talos RegistryMirrorConfig
+#   (base/talos/spegelRegistryMirrorConfig.yaml), merged by "Apply Talos configs".
 # - The spegel namespace has pod-security.kubernetes.io/enforce=privileged because
 #   Talos's default PSA profile is too restrictive for Spegel to operate.
 
 spegel:
 
 
-  # Path where Spegel writes per-registry mirror configuration (hosts.toml files).
-  # On Talos this must be /etc/cri/conf.d/hosts — per the official Spegel documentation.
+  # Path to containerd's registry config dir; Spegel verifies containerd uses it.
   # See: https://spegel.dev/docs/getting-started/#talos
   containerdRegistryConfigPath: "/etc/cri/conf.d/hosts"
 
+  # Talos owns that dir: each CRI reconcile deletes what it did not generate, and Spegel's
+  # writer moves Talos's per-registry TLS config (Gitea CA) into _backup. The mirror is
+  # declared in Talos instead (base/talos/spegelRegistryMirrorConfig.yaml), as Spegel
+  # documents for Bottlerocket. See README.md.
+  containerdMirrorAdd: false
+
 
   resolveTags: false
+  # Never answer tag requests, only digests. Talos mirror endpoints always get containerd's
+  # "resolve" capability, and Spegel's P2P network is unauthenticated (any pod reaching port
+  # 5001 can advertise content). Filtering tags keeps tag->digest resolution at the upstream
+  # registry over TLS; content served by Spegel is then verified against that digest.
+  registryFilters:
+    - ':[^/]+$'
   logLevel: "INFO" #INFO, DEBUG, ERROR
   # -- When true enables debug web page.
   debugWebEnabled: false

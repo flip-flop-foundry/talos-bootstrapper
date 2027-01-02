@@ -11,6 +11,9 @@ This component contains the Talos Linux machine configuration patches that are a
 - **`filesystemTrimConfig.yaml`** — scheduled `fstrim` of mounted filesystems (Talos 1.14+)
 - **`securityProfileConfig.yaml`** — pins workload isolation (sandboxd) on or off (Talos 1.14+)
 - **`trustedRootsConfigTemplate.yaml`** — distributes the cluster CA to Talos nodes so they trust internal services
+- **`spegelRegistryMirrorConfig.yaml`** — per-node `RegistryMirrorConfig` routing pulls through the node-local Spegel mirror (see `base/spegel/README.md`)
+
+The cluster CA (cert-manager `cluster-ca-bundle`) is also added as a `TrustedRootsConfig` named `cluster-ca` by `build_registry_config_patch` together with the Gitea registry documents. containerd loads the system trust store only at startup, so reboot running nodes after it is first added.
 
 ## Filesystem Trim and Encrypted Volumes
 
@@ -114,7 +117,7 @@ overlays/<cluster>/talos/nodes/<hostname>.yaml
 
 The hostname is the short name (first label of the FQDN, e.g. `brew-10` for `brew-10.example.com`).
 
-These patches are merged with Talos' strategic merge (documents matched by kind + name) **after** all role-level patches, but **before** disk detection and the all-node manifests (`systemVolumes.yaml`, `filesystemTrimConfig.yaml`, `securityProfileConfig.yaml`). Settings in those manifests therefore win over a per-node patch.
+These patches are merged with Talos' strategic merge (documents matched by kind + name) **after** all role-level patches, but **before** disk detection and the all-node manifests (`systemVolumes.yaml`, `filesystemTrimConfig.yaml`, `securityProfileConfig.yaml`, `spegelRegistryMirrorConfig.yaml`). Settings in those manifests therefore win over a per-node patch.
 
 Example — disable hugepages on a memory-constrained Raspberry Pi node:
 

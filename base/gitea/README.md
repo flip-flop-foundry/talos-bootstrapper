@@ -50,6 +50,29 @@ kubectl cnpg destroy gitea-sql <instance-number> -n <gitea-namespace>
 
 `archive_timeout` is raised from the CNPG default of 5min to 1h because no WAL archive is configured. Otherwise Postgres writes a new 16MB WAL segment every 5 minutes even when the database is idle.
 
+### Upgrading Gitea or its database
+
+Argo CD reads every cluster-services Application from this Gitea instance. If an upgrade leaves Gitea or its database down, there is no repository left to push a fix or rollback to. Run such changes inside **Gitea Maintenance Mode** (VS Code task, `gitea-maintenance.sh <env> <action>` in the devenv workspace):
+
+1. `enable` — starts a temporary read-only git server in the Argo CD namespace, publishes the local render to it, and points every standalone Application at it. It shows what differs from Gitea and asks before switching.
+2. `publish` — after each local change (e.g. new chart/image versions); the maintenance-mode equivalent of Apply Overlay. A rollback is another `publish`.
+3. `disable` — once Gitea is healthy: copies the published state to Gitea, verifies Gitea serves identical content, and points the Applications back.
+
+While maintenance mode is on, Apply Overlay, Render and Push to Gitea and the customer bootstrap tasks refuse to run. The customer-apps ApplicationSet keeps pointing at Gitea and cannot refresh until Gitea is back. Database migrations are one-way, so take a CNPG backup before upgrading Gitea.
+
+### Renamed or removed `GITEA__*` settings stay in app.ini
+
+The chart (12.x) applies the `GITEA__SECTION__KEY` variables onto the existing `/data/gitea/conf/app.ini` on the Gitea volume and never deletes keys. Removing or renaming a variable in `giteaValues.yaml` therefore leaves the old key active. Gitea 28, for example, still lets a leftover `[webhook] ALLOWED_HOST_LIST` override `[security] ALLOWED_HOST_LIST`. Remove such keys once by hand, then restart Gitea:
+
+```bash
+kubectl -n <gitea-namespace> exec deploy/gitea -c gitea -- sh -c \
+  'cp -p /data/gitea/conf/app.ini /data/gitea/conf/app.ini.bak-$(date +%s) &&
+   sed -i "/^\[webhook\]/,/^\[/{/^ALLOWED_HOST_LIST[[:space:]]*=/d}" /data/gitea/conf/app.ini'
+kubectl -n <gitea-namespace> delete pod -l app.kubernetes.io/name=gitea
+```
+
+Outgoing webhooks run in `EGRESS_MODE = strict`: only the cluster's LoadBalancer range (`CILIUM_LB_IP_CIDR`, ports 80/443) is reachable, which covers the ArgoCD webhook. Add hosts to `GITEA__SECURITY__ALLOWED_HOST_LIST` if a repository needs webhooks to other services.
+
 ### Rotating the admin password
 
 Update the `Secret` and let Reloader restart the Gitea pod:

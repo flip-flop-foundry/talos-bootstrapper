@@ -53,6 +53,10 @@ Also adds two cluster service accounts as org members:
 - **`argocd-cluster-services`** — so the ApplicationSet SCM provider can scan the org for repositories
 - **`registry-pull`** — so the cluster-wide `RegistryAuthConfig` credential covers this org's container images
 
+It also self-heals the ArgoCD side for clusters bootstrapped by older versions:
+- `argocd/gitea-argocd-customers-scm-token` — dedicated `argocd-cluster-services` token (`customers-scm-token`) used by the ApplicationSet SCM provider. Re-minted when missing or when its `talos-bootstrapper/token-scopes` annotation differs from the required scopes (Gitea's repo listing needs `read:issue`).
+- `argocd/gitea-argocd-cluster-services-repo-creds` — URL prefix widened to `https://<gitea-domain>` so it also covers customer repos.
+
 ### Step 2 — Gitea repository
 
 Creates the initial application repository `<orgName>/<repoName>`.
@@ -88,7 +92,7 @@ The ApplicationSet Git generator reads `customers/*/*.yaml` to discover which or
 Creates an ArgoCD `AppProject` named `customer-<customerName>` that enforces:
 - **Source repos** restricted to `https://<gitea-domain>/<orgName>/*`
 - **Destinations** restricted to `<orgName>-*` namespaces
-- No cluster-scoped resource access
+- No cluster-scoped resource access — not even `Namespace`: a customer manifest could otherwise relabel its namespace (e.g. `pod-security.kubernetes.io/enforce: privileged`). `bootstrap-customer-repo.sh` pre-creates each `<orgName>-<repoName>` namespace with Pod Security labels (enforce `baseline`, warn/audit `restricted`), so the ApplicationSet's `CreateNamespace=true` never has to create one.
 
 This means a customer's ArgoCD Applications can only deploy into their own namespaces and only from their own repos.
 

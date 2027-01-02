@@ -47,6 +47,7 @@ statefulset:
 
   runner:
     tag: "${GITEA_RUNNERS_IMAGE_TAG}" #https://hub.docker.com/r/gitea/act_runner/tags
+    ca_file: /etc/ssl/certs/cluster-ca.crt
     extraEnvs:
       - name: "GITEA_RUNNER_NAME"
         valueFrom:

@@ -1,0 +1,15 @@
+# Routes every registry through the node-local Spegel mirror (P2P image sharing).
+# Talos owns /etc/cri/conf.d/hosts and deletes anything it did not generate, so Spegel's
+# own mirror writer is disabled (spegel.containerdMirrorAdd: false) — see base/spegel/README.md.
+#
+# Merged per node by cluster-initialSetup.sh (skipped when spegel is in EXCLUDED_BASE);
+# TALOS_NODE_FQDN is the node's own FQDN, which Talos maps to its node IP in /etc/hosts.
+# Ports are the Spegel chart defaults (registry hostPort 30020, nodePort 30021).
+# Registries with a RegistryTLSConfig (the Gitea registry) get their own hosts dir from
+# Talos and are pulled directly, bypassing this mirror.
+apiVersion: v1alpha1
+kind: RegistryMirrorConfig
+name: "*"
+endpoints:
+  - url: http://${TALOS_NODE_FQDN}:30020
+  - url: http://${TALOS_NODE_FQDN}:30021

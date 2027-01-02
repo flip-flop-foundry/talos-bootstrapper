@@ -146,7 +146,7 @@ kind: CronJob
 metadata:
   name: cnpg-backup-cleanup
 spec:
-  schedule: "30 * * * *"
+  schedule: "0 4 * * *"
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3

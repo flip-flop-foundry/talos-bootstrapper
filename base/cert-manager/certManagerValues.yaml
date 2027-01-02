@@ -1,8 +1,10 @@
 global:
   priorityClassName: "system-cluster-critical"
-# crds: # For some reason enabling this via values file doesn't work
-#   enable: true
-installCRDs: true
+# Replaces the deprecated installCRDs. Never disable: Argo CD would prune the CRDs and,
+# with them, every Certificate, Issuer and ClusterIssuer (crds.keep only guards helm uninstall).
+crds:
+  enabled: true
+  keep: true
 enableCertificateOwnerRef: true
 prometheus:
   enabled: false
